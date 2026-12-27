@@ -1,14 +1,14 @@
 # Combined integration: proposal
 
-**State: updated on 2026-12-27. Nothing here is merged into `main`, promoted or in the standard application.** It covers the ranking corrections, the encounter evidence, the ability tables, screenshot import, the automatic class choice and the new Team header and Settings.
+**State on 2026-12-27: merged into `main` as `c1c600f`, and catalog `60338ac5` is the approved one. The standard application isn't replaced yet.** This covers the ranking corrections, the encounter evidence, the ability tables, screenshot import, the automatic class choice and the new Team header and Settings.
 
-I tested the first version (`af56b2c`, catalog `1755d3e8`) in the review application. There, Automatic could pick a class with a worse team than before. The correction is now part of this proposal, and the review application may be replaced once the integration checks pass.
+I tested the first version (`af56b2c`, catalog `1755d3e8`) in the review application. There, Automatic could pick a class with a worse team than before. The correction is part of what was merged, and the review application has it.
 
 | | Value |
 | --- | --- |
 | Code | `engineering/combined-candidate`, on top of `main` `23a1752` |
 | Catalog | `pipeline/out/societte-condition/candidate-societte-condition.sqlite`, `60338ac5a97cb9d9fade218b62440e4d80b86f88c0b415dda815a142b245402e`. It differs from the tested `1755d3e8` in one entry: Societte's dispel needs Foxflame on the foe |
-| Compared with | The approved catalog `e92f3ae9` and the program of `main` |
+| Compared with | The previous approved catalog `e92f3ae9` and the program of `main` before the merge, `23a1752`. "Approved catalog" and `main` below mean these two |
 | Recognizer | Candidate 7, freeze `13a80574`, unchanged |
 
 ## What each part does
@@ -139,26 +139,24 @@ The failing test, `weapon_skills_raise_the_damage_cap_by_at_most_20_percent`, is
 
 ## Steps
 
-1. Build the review application from the final commit and catalog, run the interface and import checks, replace the review application if they pass, and let me test it.
-2. Run the speed qualification on the same commit.
-3. After my decision, merge into `main` and promote the catalog. Keep `e92f3ae9` and its record for going back.
-4. Back up the player file, the account settings and the recognition feedback from a normal terminal, and verify the copy.
-5. Keep the current standard application, build the new one, and check its files without starting it. I start it first.
+1. Done: the review application is replaced and tested, and the speed qualification passed.
+2. Done: `engineering/combined-candidate` is merged into `main`.
+3. Done: the catalog is promoted. The previous one and its record are in `pipeline/out/promotion-1227/previous`, with checksums.
+4. Open: back up the player file, the account settings and the recognition feedback from a normal terminal, and verify the copy.
+5. Open: keep the current standard application, build the new one, and check its files without starting it. I start it first.
 
 **Going back:** the previous application together with its catalog. The player file stays at version 4, so it opens in both. Imported items stay in the Inventory unless the backup is restored.
 
 ## Decisions
 
-Given: the full class choice correction joins this candidate, and the review application is replaced after successful checks.
+Given: the class choice correction, the review application, the merge and the catalog.
 
-Needed after the test, each on its own:
+Still needed, on its own:
 
-1. Merge `engineering/combined-candidate` into `main`.
-2. Promote catalog `60338ac5`, the new tables included.
-3. Replace the standard application, with import.
+1. Replace the standard application, with import.
 
 Can wait:
 
-4. Correct the charge attack boost of `3040587000:skill:1` the same way, in the next candidate. Recommended.
+2. Correct the charge attack boost of `3040587000:skill:1` the same way, in the next candidate. Recommended.
 
 Import itself is approved for private use. The web showcase stays undecided.
