@@ -20,7 +20,8 @@ from pathlib import Path
 from .wiki import Wiki
 from .build_util import ELEMENTS, clean, element, integer, last, text, insert_record  # noqa: F401 (re-exported for tests)
 from . import abilities, roles, strategy, character_effects, class_effects, content, effects, raid_threats, references, sources, summon_auras
-from . import art_aliases, coverage, equipment_stats, guards, raid_info_validate
+from . import (ability_variants, art_aliases, coverage, encounter_timing, equipment_stats, guards, raid_immunities,
+               raid_info_validate)
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = ROOT / "crates" / "siero-core" / "schema" / "game.sql"
@@ -108,12 +109,14 @@ def build(out: Path, wiki: Wiki, *, art_dir: Path | None = None, network_permiss
 
     skill_counts = content.characters(db, wiki)
     char_effects = character_effects.write(db, wiki)
+    ability_variants.mark_effects(db)
     class_skills = content.classes(db, wiki)
     class_counts = class_effects.write(db, wiki)
     raid_raw: dict = {}
     raid_count = content.raids(db, wiki, raid_raw)
     sources.write(db, wiki)
     reference_count = references.write(db, wiki)
+    team_forms = ability_variants.reference_team_forms(db)
     # Keep the existing community reference scope while recovering additional
     # encounter catalog rows from cached source templates.
     content.additional_raids(db, wiki, raid_raw)
@@ -140,10 +143,16 @@ def build(out: Path, wiki: Wiki, *, art_dir: Path | None = None, network_permiss
     # The reviewed raid pages: fill what the templates lack and keep the evidence for every value.
     raid_report = raid_info_validate.embed(db, wiki.cache_dir, raid_pages or wiki.cache_dir / "raid-pages",
                                            now.isoformat(timespec="seconds"))
+    encounter_report = encounter_timing.embed(db, wiki, raid_pages or wiki.cache_dir / "raid-pages",
+                                              now.isoformat(timespec="seconds"))
     art_aliases.write(db)
-    from .composition import compile_facts
+    from .composition import compile_facts, unlock_requirements
+    facts = compile_facts(db, raid_raw)
     db.execute("INSERT INTO meta VALUES (?, ?)",
-               ("composition", json.dumps(compile_facts(db, raid_raw), ensure_ascii=False, sort_keys=True)))
+               ("composition", json.dumps(facts, ensure_ascii=False, sort_keys=True)))
+    raid_immunities.embed(db, raid_pages or wiki.cache_dir / "raid-pages", facts["raids"], facts["built_at"])
+    db.execute("INSERT INTO meta VALUES (?, ?)", ("unlock_requirements", json.dumps(
+        unlock_requirements(db, facts["built_at"]), ensure_ascii=False, sort_keys=True)))
     db.commit()
 
     counts = {
@@ -151,6 +160,8 @@ def build(out: Path, wiki: Wiki, *, art_dir: Path | None = None, network_permiss
         for t in ("weapons", "weapon_skills", "summons", "characters", "character_skills", "classes",
                   "class_skills", "raids", "raid_enemies", "reference_teams", "effects", "character_abilities", "raid_requirements", "character_swaps", "character_strategy", "character_roles")
     }
+    counts["abilities"] = json.dumps(skill_counts)
+    counts["reference team style mappings"] = team_forms
     counts["weapon skills read"] = f"{ws_matched}/{ws_total}"
     counts["selectable skills read"] = f"{option_rows}/{db.execute('SELECT COUNT(*) FROM weapon_skill_options').fetchone()[0]}"
     counts["class skills read"] = f"{class_counts['skills']} skills, {class_counts['effects']} effects ({class_counts['classes']} classes)"
@@ -166,7 +177,7 @@ def build(out: Path, wiki: Wiki, *, art_dir: Path | None = None, network_permiss
               "network_permission": network_permission,
               "conflicts": db.conflicts, "extraction": coverage.extraction(db),
               "artwork": coverage.primary_art(db, art_dir) if art_dir is not None else None,
-              "raid_info": raid_report, "integrity": "ok", "source_manifest": wiki.manifest}
+              "raid_info": raid_report, "encounter_timing": encounter_report, "integrity": "ok", "source_manifest": wiki.manifest}
     db.close()
     tmp.replace(out)
     report["build_seconds"] = round(time.monotonic() - started, 3)

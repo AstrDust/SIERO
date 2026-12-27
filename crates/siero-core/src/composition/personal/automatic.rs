@@ -12,8 +12,6 @@ const MOST_SEARCHES: usize = 12;
 const MOST_SUPPORTS: usize = 40;
 /// Other support summons to name.
 const MOST_OTHERS: usize = 5;
-/// Characters the packages are first compared with.
-const SAMPLE: usize = 20;
 
 /// What the player said about classes or class skills. Whatever is in neither list is unknown: it is
 /// considered, and the answer says that nobody confirmed it.
@@ -199,7 +197,7 @@ struct Package {
 fn row(id: &str) -> Reverse<u32> { Reverse(id.get(2..4).and_then(|n| n.parse().ok()).unwrap_or(0)) }
 
 /// Every available package that no other one covers.
-fn offers(rules: &Rules, wish: &Wish, foe: Element, considered: &Considered) -> Vec<Package> {
+fn offers(rules: &Rules, wish: &Wish, raid: &Encounter, considered: &Considered) -> Vec<Package> {
     let unlocked = &considered.unlocked;
     let mut ids: Vec<_> = considered.classes.iter().filter(|id| wish.class.as_ref().is_none_or(|c| c == *id)).collect();
     ids.sort_by_key(|id| (considered.confirmed.class(id) == Unlock::NotConfirmed, row(id), *id));
@@ -213,7 +211,7 @@ fn offers(rules: &Rules, wish: &Wish, foe: Element, considered: &Considered) -> 
             },
             None => {
                 let useful: Vec<_> = class.options.iter()
-                    .filter(|(_, s)| unlocked.contains(&s.source) && Tools::read(std::iter::once(*s), foe) != Tools::default())
+                    .filter(|(_, s)| unlocked.contains(&s.source) && raid.tools(std::iter::once(*s)) != Tools::default())
                     .map(|(name, _)| name).collect();
                 let mut lists = vec![vec![]];
                 let mut last = vec![(0, vec![])];
@@ -228,7 +226,7 @@ fn offers(rules: &Rules, wish: &Wish, foe: Element, considered: &Considered) -> 
         };
         let mut kept: Vec<(Tools, Vec<&String>)> = Vec::new();
         for list in lists {
-            let tools = Tools::read(class.own.iter().chain(list.iter().map(|s| &class.options[*s])), foe);
+            let tools = raid.tools(class.own.iter().chain(list.iter().map(|s| &class.options[*s])));
             if kept.iter().any(|(t, _)| t.covers(&tools)) { continue; }
             kept.retain(|(t, _)| !tools.covers(t));
             kept.push((tools, list));
@@ -309,8 +307,12 @@ pub fn recommend(rules: &Rules, snapshot: &Snapshot, wish: &Wish) -> Result<Answ
         required_weapons: wish.required_weapons.clone(), weapon_skills: weapon_skills.clone(),
     };
     let answer = |request: Request, compared, same: Vec<String>, other_supports| -> Result<Answer> {
-        let result = super::recommend(rules, snapshot, &request)?;
+        let mut result = super::recommend(rules, snapshot, &request)?;
         let confirmed = &considered.confirmed;
+        let needs = result.as_mut().ok().and_then(|r| r.build.evaluation.as_mut()).map(|e| &mut e.needs);
+        for a in needs.into_iter().flatten().flat_map(|n| &mut n.answers).filter(|a| a.source.kind == SourceKind::Class) {
+            if confirmed.skill(&a.key) == Unlock::NotConfirmed { a.limits.push(evaluation::AnswerLimit::UnlockNotConfirmed); }
+        }
         let class = |id: &String| UsedClass { id: id.clone(), unlock: confirmed.class(id) };
         let package = match (&result, &request.jobs[..]) {
             (Ok(_), [job]) => {
@@ -335,7 +337,7 @@ pub fn recommend(rules: &Rules, snapshot: &Snapshot, wish: &Wish) -> Result<Answ
     let first_support = || wish.support.clone().or_else(|| considered.supports.first().cloned());
     let Some(element) = rules.encounter(&wish.raid) else { return answer(ask(named(), first_support()), Compared::default(), vec![], vec![]) };
     let raid = &rules.facts.raids[&wish.raid];
-    let packages = offers(rules, wish, raid.foe, &considered);
+    let packages = offers(rules, wish, raid, &considered);
     let supports = match lenders(rules, wish, &considered.supports, element) {
         Ok(list) => list,
         Err(refused) => return answer(ask(named(), Some(refused)), Compared::default(), vec![], vec![]),
@@ -357,17 +359,23 @@ pub fn recommend(rules: &Rules, snapshot: &Snapshot, wish: &Wish) -> Result<Answ
     // Rank the packages by what they could reach with some characters, then let full searches
     // decide. Each found team shows which packages would suit it better, which are searched next.
     let mut sample = catalog.candidates(&inventory, raid, wish.plan != Plan::Normal, Some(3));
+    // What this raid and strategy don't ask for mustn't decide who is compared.
+    for p in &mut sample { p.tools = raid.useful(p.tools, wish.plan); }
     sample.sort_by_key(|p| (Reverse(p.tools.breadth()), p.id));
     // A front has two others at most, so a fourth character with no more than three others adds nothing.
+    // Everyone else stays: leaving more out would hide the packages that suit them.
     let mut kept: Vec<Pick> = Vec::new();
     for p in sample {
         let over: BTreeSet<_> = kept.iter().filter(|k| k.tools.covers(&p.tools)).map(|k| k.actor.name.as_str()).collect();
-        if over.len() < 3 && kept.len() < SAMPLE { kept.push(p); }
+        if over.len() < 3 { kept.push(p); }
     }
     let sample = kept;
     let count = sample.len();
+    // One front of each kind is enough for the forecast.
+    let mut seen = BTreeSet::new();
     let fronts: Vec<[Pick; 3]> = (0..count).flat_map(|i| (i + 1..count).flat_map(move |j| (j + 1..count).map(move |k| [i, j, k])))
-        .map(|at| at.map(|i| sample[i])).filter(|f| distinct(f.iter().map(|p| p.actor.name.as_str()))).collect();
+        .map(|at| at.map(|i| sample[i])).filter(|f| distinct(f.iter().map(|p| p.actor.name.as_str())))
+        .filter(|f| seen.insert(Summary::kind(*f, raid))).collect();
     // What all owned weapons together could open, for some class.
     let class = &rules.facts.classes[&first.job.id];
     let weapons: Vec<_> = catalog.resolved.values().map(|w| at_best(w, false)).collect();
@@ -377,12 +385,22 @@ pub fn recommend(rules: &Rules, snapshot: &Snapshot, wish: &Wish) -> Result<Answ
         charge: weapons.iter().any(|w| catalog.supports_ca(w, true)),
         double: catalog.routes(&inventory, raid, class, &weapons).iter().any(|r| r.double),
     };
+    let asked: Vec<Tools> = packages.iter().map(|p| raid.useful(p.tools, wish.plan)).collect();
     let bar = catalog.facts.actors.values().flat_map(|a| &a.skills).map(|s| s.starting_bar).max().unwrap_or(0);
-    let kinds: Vec<Tools> = packages.iter().map(|p| p.tools).collect::<BTreeSet<_>>().into_iter().collect();
+    let kinds: Vec<Tools> = asked.iter().copied().collect::<BTreeSet<_>>().into_iter().collect();
     let promise = |fronts: &[[Pick; 3]]| -> Vec<Option<[i64; 9]>> {
         let of: BTreeMap<Tools, _> = kinds.iter().copied()
-            .zip(spread(&kinds, |t| fronts.iter().filter_map(|f| Catalog::promise(raid, *f, *t, wish.plan, route, bar)).max())).collect();
-        packages.iter().map(|p| of[&p.tools]).collect()
+            .zip(spread(&kinds, |t| {
+                let mut best: Option<[i64; 9]> = None;
+                for f in fronts {
+                    // Most fronts can't reach the best one so far, which the bound of the search tells sooner.
+                    let bound = f.iter().fold(*t, |all, p| all.bound_tools(p.tools)).ceiling(raid, false, wish.plan != Plan::Normal, false, true);
+                    if best.is_some_and(|b| bound[..] < b[..7]) { continue; }
+                    best = best.max(Catalog::promise(raid, *f, *t, wish.plan, route, bar));
+                }
+                best
+            })).collect();
+        asked.iter().map(|a| of[a]).collect()
     };
     // One that a party takes once fits any grid as a sub weapon, so its ATK says nothing about the class.
     let hand: Vec<i64> = packages.iter().map(|p| catalog.resolved.values()

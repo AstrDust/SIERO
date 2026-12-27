@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import content
 from .build_pack import CACHE_DIR, OUT_DIR, SCHEMA
+from .character_effects import NAMED_NOT_APPLIED
 from .wiki import Wiki
 
 
@@ -85,6 +86,67 @@ STACKING_PASSIVES = {one: other for pair in (
 ) for one, other in (pair, pair[::-1])}
 
 
+# A buff removal the skill does itself: a sentence of its own, or "... and remove 1 buff".
+DISPEL = re.compile(r"(?:^|\. |\band |, )removes? (\d+|one|a|all) buffs?(?! and debuffs)"
+                    r"(?P<from> from (?:a foe|the foe|foe|all foes)\b)?")
+
+
+def dispels(text: str) -> bool:
+    """Whether the base part of a skill's text removes a foe's buff with nothing asked for first.
+    Lines of a status the skill grants, of one weapon type or in brackets are not the skill's own.
+
+    It cuts its own base part: a status's help text says "if the foe ..." in passing, which is no
+    condition of the skill."""
+    text = text.replace("\xa0", " ")
+    # Stripping the allies' own buffs too is no dispel to plan with.
+    if re.search(r"removes? all buffs(?: and debuffs)? from all (?:other )?(?:\w+ )?allies", text):
+        return False
+    base = re.split(r"\bat level \d+|\blvl \d+:|\bfrom \d+(?:st|nd|rd|th) (?:turn|cast) onward|after clearing"
+                    r"|\n\(? *(?:if |when |upon |based on |caster gains )", text)[0]
+    for line in base.split("\n"):
+        line = line.strip()
+        if (line.startswith("(") or " / " in line or "can't be removed" in line or "end cooldown" in line
+                or re.match(r"(?:sabre|sword|dagger|spear|lance|axe|staff|gun|melee|bow|harp|katana)\b[^.]*:", line)):
+            continue
+        for found in DISPEL.finditer(line):
+            before, after = line[:found.start()], line[found.end():]
+            if re.search(r"\b(?:when|upon|if|while|chance)\b", before):
+                continue
+            # "all buffs" without a foe named may strip the allies' own as well.
+            if found[1] == "all" and not found["from"]:
+                continue
+            if after.startswith(" based on") or after.startswith(" from ") or (found["from"] and after.startswith(" with")):
+                continue
+            return True
+    return False
+
+
+DEBUFFS = re.compile(r"\b(?:atk down|def down|da down|ta down|debuff res\. down|blind|foxflame|petrified)")
+
+# Skills whose debuffs a Fate Episode of the character's own weapon adds. Reviewed one by one.
+UNLOCKS = ("3040525000:skill:3", "3040528000:skill:1", "3040571000:skill:2")
+UNLOCK = re.compile(r"(after clearing (\d+)(?:st|nd|rd|th) fate episode at (.+?) level (\d+)):", re.I)
+
+
+def unlock_requirements(db, built_at: str) -> dict:
+    """What each of those skills adds, and what it asks for. A row of its own in `meta`, outside the
+    facts, so that older apps still read the catalog. The engine reports it and doesn't count it."""
+    skills = {}
+    for source in UNLOCKS:
+        cid, kind, ix = source.split(":")
+        row = db.execute("SELECT description FROM character_skills WHERE character_id=? AND kind=? AND ix=? "
+                         "ORDER BY variant LIMIT 1", (cid, kind, int(ix))).fetchone()
+        if row is None:
+            continue
+        found = UNLOCK.search(row[0])
+        added = sorted(set(DEBUFFS.findall(row[0][found.end():].lower()))) if found else []
+        if not added:
+            raise ValueError(f"{source}: the reviewed Fate Episode text is no longer there")
+        skills[source] = [{"debuffs": added, "fate_episode": int(found[2]), "item": found[3],
+                           "level": int(found[4]), "text": found[1]}]
+    return {"version": 1, "built_at": built_at, "skills": skills}
+
+
 # Facts are evidence of tools, never guaranteed casts, uptime or landed statuses.
 def facts(description: str | None, kind: str, element: str) -> dict:
     text = (description or "").lower().strip()
@@ -114,16 +176,18 @@ def facts(description: str | None, kind: str, element: str) -> dict:
                     r"|\n\(? *(?:if |when |upon |based on |caster gains )", text)[0]
     base = re.split(r" \(?(?:if |when |upon )", base)[0]
     out = {}
-    if re.search(r"(?:^|\n)removes? (?:1|one|a) buff from (?:a foe|all foes)\.", base):
+    if dispels(text):
         out["dispel"] = True
     hit = re.match(r"(\d+)-hit,?\s+(?:[\d%.-]+\s+)?(?:\w+ )?(?:damage|dmg) to ", base)
     if hit:
         out["hits"] = int(hit[1])
     if "inflict " in base:
         part = base.split("inflict ", 1)[1].split("\ngain ", 1)[0]
+        # What a weapon's Fate Episode adds isn't counted: nothing the pack or the Inventory holds
+        # can confirm it.
+        part = part.split("after clearing ", 1)[0]
         if not part.startswith(("a random", "random")) and "self-inflict" not in base:
-            debuffs = sorted(set(re.findall(
-                r"\b(?:atk down|def down|da down|ta down|debuff res\. down|blind|foxflame|petrified)", part)))
+            debuffs = sorted(set(DEBUFFS.findall(part)))
             if debuffs:
                 out["debuffs"] = debuffs
     party = re.search(r"(?:^|\n)all (?:" + re.escape(element) + r" )?allies gain ", base)
@@ -181,9 +245,14 @@ def compile_facts(db, raw: dict) -> dict:
                 actor["delayed"] = actor.get("delayed", 0) + 1
                 continue
             effects = facts(desc, kind, actor["element"])
+            applied = [d for d in effects.pop("debuffs", [])
+                       if (f"{cid}:{kind}:{ix}", d) not in NAMED_NOT_APPLIED]
+            if applied:
+                effects["debuffs"] = applied
             if "family_passive" in effects and cid in STACKING_PASSIVES:
                 effects["stacks_with"] = [STACKING_PASSIVES[cid]]
-            if effects:
+            # An entry with nothing counted stays, so the engine can still show what is withheld.
+            if effects or f"{cid}:{kind}:{ix}" in UNLOCKS:
                 actor["skills"].append(dict(source=f"{cid}:{kind}:{ix}", name=name, **effects))
     for cid, name, weapons in db.execute("SELECT id,name,weapons FROM classes ORDER BY id"):
         data["classes"][cid] = dict(name=name, weapons=[s.strip().lower() for s in (weapons or "").split(",")],

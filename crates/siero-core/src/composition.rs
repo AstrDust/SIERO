@@ -13,6 +13,7 @@ pub mod assumptions;
 pub mod aura;
 pub mod desktop;
 pub mod evaluation;
+mod needs;
 pub mod lending;
 use evaluation::NoticeCode as N;
 pub mod personal;
@@ -57,6 +58,9 @@ pub struct Selections {
 #[derive(Default, Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct Skill {
+    /// Debuffs its text gives only after an unlock nothing can confirm, see `unlocks`. Never a tool.
+    #[serde(skip)]
+    unproven: Vec<String>,
     grant: Option<interactions::Grant>,
     observations: Vec<interactions::Observation>,
     source: String,
@@ -143,9 +147,40 @@ struct Encounter {
     /// Reviewed as a raid without a special check. See `desktop::REVIEWED`.
     #[serde(skip)]
     no_check: bool,
+    /// The debuffs the foe is confirmed immune to, as bits of `DEBUFFS`. Only for a raid that asks for
+    /// debuffs, see `immunities`.
+    #[serde(skip)]
+    immune: u16,
 }
 
 impl Encounter {
+    /// What these skills bring in this raid. A debuff the foe is immune to is no tool here.
+    fn tools<'a>(&self, skills: impl Iterator<Item = &'a Skill>) -> Tools {
+        let mut t = Tools::read(skills, self.foe);
+        t.debuffs &= !self.immune;
+        t
+    }
+
+    /// Only what the ranking reads for this raid and strategy, to compare who could stand in for whom.
+    /// `Summary::new(..).route(..)` has to give the same for both, which a test holds.
+    fn useful(&self, mut t: Tools, plan: Plan) -> Tools {
+        let focus = self.window.as_ref().map(|w| w.focus);
+        // More than the raid asks for counts as much as enough.
+        let target = self.window.as_ref().and_then(|w| w.target).unwrap_or(0);
+        t.dispels = if focus == Some(Focus::Dispel) { t.dispels.min(target.max(1)) } else { 0 };
+        let hits = self.hits.is_some() || !matches!(focus, None | Some(Focus::Debuff | Focus::Dispel));
+        t.hits = if hits { t.hits.min(self.hits.unwrap_or(0).max(target).max(1)) } else { 0 };
+        // Whether there is a debuff always matters, which one only for a raid that asks for them.
+        if self.debuffs.is_none() && focus != Some(Focus::Debuff) { t.debuffs = t.debuffs.min(1); }
+        if plan == Plan::Normal { t = Tools { bar: 0, ca_up: false, instant: false, ca_self: false, ..t }; }
+        if plan == Plan::Charge {
+            t = Tools { split: 0, echo: false, multi: false, triple: false, personal_echo: false, triple_echo: false, ..t };
+        }
+        t
+    }
+
+    fn is_immune(&self, debuff: &str) -> bool { debuff_bit(debuff) & self.immune != 0 }
+
     fn coverage(&self, hits: u16, dispels: u16, debuffs: usize, normal: bool) -> [i64; 3] {
         let hit_goal = self.hits.unwrap_or(0);
         let window_depth = match &self.window {
@@ -492,6 +527,8 @@ impl Catalog {
         if facts.version != 2 || facts.built_at != built {
             return Err("Mechanics snapshot mismatch. Recompile the offline facts for this pack.".into());
         }
+        immunities(game, &mut facts)?;
+        unlocks(game, &mut facts)?;
         Ok(facts)
     }
 
@@ -593,6 +630,58 @@ impl Who<'_> {
 /// The debuffs that count, each once.
 const DEBUFFS: [&str; 8] = ["atk down", "def down", "da down", "ta down", "debuff res. down", "blind", "foxflame", "petrified"];
 
+/// Its bit in `Tools::debuffs`, 0 for one that doesn't count.
+fn debuff_bit(name: &str) -> u16 { DEBUFFS.iter().position(|&n| n == name).map_or(0, |i| 1 << i) }
+
+/// The `meta` row with the immunities the raid pages state. It isn't part of the facts, because a
+/// version of SIERO that doesn't know it has to read the catalog too.
+const IMMUNITIES: &str = "raid_immunities";
+
+/// The `meta` row with effects that need more than the skill itself, such as a Fate Episode.
+const UNLOCKS: &str = "unlock_requirements";
+
+/// A `meta` row that adds to the facts, if there is a readable one of the same build.
+fn beside<T: serde::de::DeserializeOwned>(game: &Connection, key: &str, facts: &Facts) -> Result<Option<T>> {
+    #[derive(Deserialize)]
+    struct Head { version: u32, built_at: String }
+    let json: Option<String> = rusqlite::OptionalExtension::optional(game.query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0)))
+        .map_err(|e| e.to_string())?;
+    Ok(json.filter(|j| serde_json::from_str::<Head>(j).is_ok_and(|h| h.version == 1 && h.built_at == facts.built_at))
+        .and_then(|j| serde_json::from_str(&j).ok()))
+}
+
+/// Notes the debuffs that need an unlock the Inventory can't record, so that the result can say why
+/// they don't count. The facts don't list them as the skill's own.
+fn unlocks(game: &Connection, facts: &mut Facts) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Row { skills: BTreeMap<String, Vec<Requirement>> }
+    #[derive(Deserialize)]
+    struct Requirement { debuffs: Vec<String> }
+    let Some(row) = beside::<Row>(game, UNLOCKS, facts)? else { return Ok(()) };
+    for s in facts.actors.values_mut().flat_map(|a| &mut a.skills) {
+        let later = row.skills.get(&s.source).into_iter().flatten().flat_map(|r| &r.debuffs);
+        s.unproven = later.filter(|name| !s.debuffs.contains(name)).cloned().collect();
+    }
+    Ok(())
+}
+
+/// Marks what the foes of raids that ask for debuffs are confirmed immune to. A status that varies
+/// or isn't stated stays a possible tool. Without a readable row of this build nothing changes.
+fn immunities(game: &Connection, facts: &mut Facts) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Stated { immune: Vec<String> }
+    #[derive(Deserialize)]
+    struct Row { raids: BTreeMap<String, Stated> }
+    let Some(row) = beside::<Row>(game, IMMUNITIES, facts)? else { return Ok(()) };
+    for (id, raid) in &mut facts.raids {
+        let asks = raid.debuffs.is_some() || raid.window.as_ref().is_some_and(|w| w.focus == Focus::Debuff);
+        if let Some(stated) = row.raids.get(id).filter(|_| asks) {
+            raid.immune = stated.immune.iter().fold(0, |mask, name| mask | debuff_bit(name));
+        }
+    }
+    Ok(())
+}
+
 // These are available tools, not simultaneous casts. Count a status family
 // only once and take the strongest single charge source, never sum durations.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -620,10 +709,7 @@ impl Tools {
             t.hits = t.hits.saturating_add(s.hits);
             t.dispels = t.dispels.saturating_add(u16::from(s.dispel));
             for name in &s.debuffs {
-                if let Some(i) = DEBUFFS.iter().position(|&n| n == name)
-                {
-                    t.debuffs |= 1 << i;
-                }
+                t.debuffs |= debuff_bit(name);
             }
             t.bar = t.bar.max(s.bar);
             t.ca_up |= s.ca_up;
@@ -665,6 +751,19 @@ impl Tools {
             || (!normal_only && ((ca && self.bar > 0) || raid.hits.is_some()));
         let support = if interactions { 2 * assisted as i64 + 1 } else { assisted as i64 };
         [routes, hits, checks, support, 3, channel as i64, (self.protect && self.heal) as i64]
+    }
+
+    /// What the depth of a strategy reads, the eighth coordinate: who has it for charge attacks and for normal attacks,
+    /// and three effects that count once for the party.
+    fn depth(self) -> [bool; 5] { [self.instant || self.ca_self, self.triple, self.ca_up, self.multi, self.triple_echo] }
+
+    /// An upper bound on the depth that these members reach together, before binding.
+    fn depth_bound(group: [[bool; 5]; 4], ca: bool, plan: Plan) -> i64 {
+        let count = |n: usize| group.iter().filter(|d| d[n]).count() as i64;
+        let once = |n: usize| i64::from(group.iter().any(|d| d[n]));
+        let charge = if ca && plan != Plan::Normal { count(0) + once(2) } else { 0 };
+        let normal = if plan != Plan::Charge { count(1) + once(3) + once(4) } else { 0 };
+        charge.max(normal)
     }
 
     fn bound_tools(self, other: Self) -> Self {
@@ -1298,7 +1397,7 @@ impl Catalog {
         let mut names = BTreeSet::new();
         inv.front.iter().filter_map(|(id, &stage)| {
             let actor = self.actor(id, stage)?;
-            let tools = Tools::read(actor.skills.iter(), raid.foe);
+            let tools = raid.tools(actor.skills.iter());
             let directed = self.facts.interactions && actor.skills.iter().any(|s| s.grant.is_some());
             (tools.relevant(ca) || directed || (dispel_check && tools.dispels > 0)
                 || anyone.is_some_and(|most| names.len() < most && names.insert(actor.name.as_str())))
@@ -1315,7 +1414,7 @@ impl Catalog {
         {
             return None;
         }
-        Some((class, Tools::read(class.own.iter().chain(job.skills.iter().map(|s| &class.options[s])), raid.foe)))
+        Some((class, raid.tools(class.own.iter().chain(job.skills.iter().map(|s| &class.options[s])))))
     }
 
     /// Whether some three characters would work with support that a grid of this Inventory may
@@ -1922,7 +2021,7 @@ impl Strategy {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Summary {
     hits: u16,
     dispels: u16,
@@ -1968,6 +2067,14 @@ impl Summary {
             personal_echo: all.iter().any(|t| t.triple && t.personal_echo),
             triple_echo: all.iter().any(|t| t.triple_echo),
         }
+    }
+
+    /// All that `route` reads about the front. Two fronts with the same get the same rank with any class.
+    /// The debuffs come by name, because the class can have the same ones.
+    fn kind(front: [Pick; 3], raid: &Encounter) -> (Self, u16, [usize; 3]) {
+        let all = Self::new(front, Tools::default());
+        let contributors = [Strategy::Charge, Strategy::Normal, Strategy::Mixed].map(|s| all.contributors(raid, s));
+        (Self { front_tools: Default::default(), ..all }, front.iter().fold(0, |mask, p| mask | p.tools.debuffs), contributors)
     }
 
     fn contributors(&self, raid: &Encounter, strategy: Strategy) -> usize {
@@ -2237,6 +2344,7 @@ impl Catalog {
         }
         match again {
             Err(again) => {
+                if let Some(found) = self.with_other_skills(inv, raid_id, ca, plan) { return Ok(found); }
                 // Only the first way to fill the open skills had a full search.
                 let open = first.open || again.open || !self.variants.is_empty();
                 let mut reason = again.reason;
@@ -2245,6 +2353,23 @@ impl Catalog {
             }
             found => found,
         }
+    }
+
+    /// The search takes each weapon with one choice of its open skills. If that gives no team, another choice can
+    /// still open an attack route: one that supports charge attacks, or one with double attack.
+    fn with_other_skills(&self, inv: &Inventory, raid_id: &str, ca: bool, plan: Plan) -> Option<(Build, Pruned)> {
+        let doubles = |w: &GridWeapon| w.bonuses.iter().any(|b| b.stat == "double_attack_rate" && b.value > 0.);
+        let opens: [&dyn Fn(&GridWeapon) -> bool; 2] = [&|w| ca && self.supports_ca(w, true), &doubles];
+        opens.into_iter().filter_map(|opens| {
+            let mut other = inv.clone();
+            let mut changed = false;
+            for w in other.weapons.iter_mut().filter(|w| !inv.locked_subs.contains(&w.uid)) {
+                if self.piece(w).is_none_or(|p| opens(p.1)) { continue; }
+                let Some(v) = self.variants.iter().find(|v| self.real(v.uid) == w.uid && self.piece(v).is_some_and(|p| opens(p.1))) else { continue };
+                (*w, changed) = (v.clone(), true);
+            }
+            changed.then(|| self.attempt(&other, raid_id, ca, Search::Bounded, plan, Some(true)).ok()).flatten()
+        }).max_by(|a, b| a.0.priority.cmp(&b.0.priority))
     }
 
     /// A search that left grids out improves one setup only. A weapon that a party takes once can win the
@@ -2372,6 +2497,9 @@ impl Catalog {
         let mut evaluated = 0;
         let mut best = None;
         let mut floor = [0; 7];
+        // The depth of the best team, compared only between teams that reach the rest of the floor.
+        let mut deepest = 0;
+        let depths: Vec<_> = pool.iter().map(|p| p.tools.depth()).collect();
         // Only specialist Normal can attain the optimistic window point here.
         // All other strategies lose on coverage before assistance or gear matters.
         let normal_only = raid.window.as_ref().is_some_and(|w| w.focus == Focus::NormalOrSkill)
@@ -2407,9 +2535,11 @@ impl Catalog {
                         }
                         if prune {
                             let tools = pair_tools.bound_tools(third.tools);
-                            if (raid.party_pressure && !tools.protect && !tools.heal)
-                                || tools.ceiling(raid, normal_only, ca, self.facts.interactions, channel) < floor
-                            {
+                            let ceiling = tools.ceiling(raid, normal_only, ca, self.facts.interactions, channel);
+                            // Many fronts tie before the depth. A grant can add to it, so those are always compared.
+                            let shallow = || self.personal && ceiling == floor && !(grants[i] || grants[j] || grants[k])
+                                && Tools::depth_bound([job.mc.depth(), depths[i], depths[j], depths[k]], ca, plan) < deepest;
+                            if (raid.party_pressure && !tools.protect && !tools.heal) || ceiling < floor || shallow() {
                                 continue;
                             }
                         }
@@ -2445,6 +2575,7 @@ impl Catalog {
                                 .map_or(true, |(old, ..): &([i64; 11], _, _, _, _, _)| rank > *old)
                             {
                                 floor.copy_from_slice(&rank[..7]);
+                                deepest = rank[7];
                                 best = Some((rank, strategy, front, job, *gear, summary));
                             }
                         }
@@ -2660,8 +2791,9 @@ impl Catalog {
                 if s.hits > 0 {
                     parts.push(format!("{} skill hits", s.hits));
                 }
-                if !s.debuffs.is_empty() {
-                    parts.push(s.debuffs.join(", "));
+                let landing: Vec<&str> = s.debuffs.iter().map(String::as_str).filter(|name| !raid.is_immune(name)).collect();
+                if !landing.is_empty() {
+                    parts.push(landing.join(", "));
                 }
                 if s.triple_echo {
                     parts.push("party bonus damage on triple attacks".into());
@@ -3049,6 +3181,47 @@ mod tests {
         assert!(t.evaluate(&raid, &gear(), true).is_none());
         t.front_tools[1].debuffs = 3;
         assert_eq!(t.evaluate(&raid, &gear(), true).unwrap().0, Strategy::Charge);
+    }
+
+    /// The row `raid_immunities` of a pack, read the way `read_facts` reads it.
+    fn with_immunities(row: Option<&str>) -> BTreeMap<String, Encounter> {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE meta(key TEXT, value TEXT); INSERT INTO meta VALUES('built_at','now')").unwrap();
+        if let Some(row) = row { db.execute("INSERT INTO meta VALUES('raid_immunities',?1)", [row]).unwrap(); }
+        let facts = r#"{"version":2,"built_at":"now","actors":{},"classes":{},"raids":{
+            "count":{"digest":"x","foe":"fire","party_pressure":false,"debuffs":2},
+            "turn":{"digest":"x","foe":"fire","party_pressure":false,"window":{"focus":"debuff","clause":"","target":2}},
+            "other":{"digest":"x","foe":"fire","party_pressure":false,"hits":5}}}"#;
+        Catalog::read_facts(&db, facts).unwrap().raids
+    }
+
+    #[test]
+    fn a_debuff_the_foe_is_confirmed_immune_to_is_no_tool() {
+        let stated = r#"{"immune":["petrified"],"varies":["blind"],"phases":[{"phase":1,"name":"Foe","states":{"da down":"unknown"}}]}"#;
+        let row = format!(r#"{{"version":1,"built_at":"now","raids":{{"count":{stated},"turn":{stated},"other":{stated}}}}}"#);
+        let raids = with_immunities(Some(&row));
+        let skills: Vec<Skill> = serde_json::from_str(
+            r#"[{"debuffs":["petrified","blind"],"hits":3,"dispel":true},{"debuffs":["petrified"]},{"debuffs":["blind","da down"]}]"#).unwrap();
+        for id in ["count", "turn"] {
+            let raid = &raids[id];
+            // One that varies or isn't stated still counts, and each status counts once.
+            let tools = raid.tools(skills.iter());
+            assert_eq!((tools.debuffs.count_ones(), tools.hits, tools.dispels), (2, 3, 1), "{id}");
+            assert!(!raid.tools(skills[1..2].iter()).relevant(true));
+            assert_eq!(raid.coverage(0, 0, raid.tools(skills[..1].iter()).debuffs.count_ones() as usize, false)[2], 1);
+            assert!(raid.is_immune("petrified") && !raid.is_immune("blind") && !raid.is_immune("da down") && !raid.is_immune("poisoned"));
+        }
+        // This raid asks for no debuffs, so nothing changes in it.
+        assert_eq!(raids["other"].tools(skills.iter()).debuffs.count_ones(), 3);
+    }
+
+    #[test]
+    fn without_a_readable_row_of_this_build_no_foe_is_immune() {
+        let row = |version: u32, built: &str| format!(r#"{{"version":{version},"built_at":"{built}","raids":{{"count":{{"immune":["petrified"]}}}}}}"#);
+        assert_eq!(with_immunities(Some(&row(1, "now")))["count"].immune, debuff_bit("petrified"));
+        for row in [None, Some(row(2, "now")), Some(row(1, "before")), Some("no json".into())] {
+            assert!(with_immunities(row.as_deref()).values().all(|raid| raid.immune == 0));
+        }
     }
 
     #[test]

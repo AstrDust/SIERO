@@ -46,7 +46,7 @@
   });
 </script>
 
-<svelte:window onresize={fit} onkeydown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); ui.searchOpen = !ui.searchOpen; } }} />
+<svelte:window onresize={fit} onkeydown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); if (!document.querySelector("dialog[open]")) ui.searchOpen = !ui.searchOpen; } }} />
 
 <div class="winbg"></div>
 <div class="stage" class:revealing={!!ui.reveal && ui.screen === "team"} class:boot={booting} style:transform="translate(-50%, -50%) scale({ui.scale})">

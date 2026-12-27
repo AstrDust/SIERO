@@ -25,6 +25,8 @@ The build produces `game.coverage.json` beside the pack. It contains:
 
 Catalog counts concern source snapshots used by the build. They establish neither current live game completeness nor evaluator support. A missing effect can reflect an unsupported or non-numerical mechanic; a populated effect can still be partial or unsupported by the engine.
 
+Ability rows outside the base set, styles and their checks are described in [ability variants](ability-variants.md).
+
 ## Public catalog reconciliation
 
 The public Collection Tracker, Class List, elemental Weapon Lists and Raids pages are a complementary inventory source. The December 2026 robots check permits these page paths with a five-second crawl delay. The reconciler reads their rendered identifiers and entries without refreshing the restricted API.
@@ -167,3 +169,27 @@ those effects are stored as `status` (read, not evaluated), with `while` (`sub_a
 `switched_in`), `as` and `as_group` in `value_json` keeping what they would do. No reader may treat
 them as active for a character who started in front. Support skills beyond the third slot, where the
 Evokers keep their switch-in effects, are not parsed.
+
+## Encounter timing evidence
+
+`build_pack` writes one `meta` row, `encounter_timing`, for explanations of what a raid asks for and
+when. The contract is `docs/encounter-needs.md`. No schema change, nothing downloaded, and the
+`composition` row is unaffected.
+
+- Raids come from the saved rendered pages in `raid-pages/` (`encounter_pages.py`): the conditions on
+  omens, their HP and charge triggers, the one turn conditions that weaken an Essentia, and each
+  foe's immunities. Strategy sections aren't read.
+- A condition with any line that isn't wholly understood is `not_calculated` and keeps only its text.
+  Several lines without a stated "or" are `not_stated`, never read as alternatives. A raid is
+  `present`, `unpublished` (the page states no condition), `not_calculated` or `not_acquired`.
+- Skills (`encounter_skills.py`) come from the cached character pages and the class rows: what each
+  reaches towards, its cooldown by level and its requirements. Conditions are an empty list only
+  where no wording for one is found, which is less than a full reading.
+- A class skill's shown text mixes in status help text, so its conditions are either none or
+  `not_calculated`.
+- An effect that only comes with a character level has `level`; raised numbers stay at the first value.
+  What a Fate Episode or another unlock adds is left out. A class skill's level-gated effects are
+  listed with conditions `not_calculated`, because a class level isn't a character level.
+- A trigger is an HP threshold or a full charge bar, never a turn.
+- A status has one name in immunities, goals and gives (`status_name`): levels and removal notes are
+  dropped, stackable forms stay apart.
