@@ -8,7 +8,7 @@ import pytest
 
 from pipeline.siero_pipeline.encounter_timing import REVIEWED, uncovered
 from pipeline.siero_pipeline.encounter_pages import condition, goal, raid_entry, status_name
-from pipeline.siero_pipeline.encounter_skills import BY_WEAPON, conditions, cooldown, gives, page_of, shown_debuffs
+from pipeline.siero_pipeline.encounter_skills import BY_WEAPON, conditions, cooldown, gives, page_of, reviewed, shown_debuffs
 
 CANCEL = '<dd><span class="tooltip"><span class="text-color--aura2">CANCEL</span><span class="tooltiptext">Cancelled before the foe\'s next action.</span></span> <i>{}</i></dd>'
 
@@ -190,3 +190,17 @@ def test_the_named_style_is_read():
 def test_a_shared_name_reads_the_usual_style():
     other = USUAL.replace("{{Character\n", "{{Character\n|style_id=2\n")
     assert page_of([other, USUAL], 1, "Jinx of the Tiger") == USUAL
+
+
+def test_societte_dispel_needs_foxflame():
+    text = "4-hit, 100% Wind damage to a foe.<br />(Remove 1 buff from a foe with {{status|Foxflame}}.)"
+    found = reviewed("3040241000:skill:1", text, {"state": "present", "list": []})
+    assert found == {"state": "not_calculated",
+                     "list": [{"kind": "status", "text": "Remove 1 buff from a foe with Foxflame."}]}
+    with pytest.raises(ValueError):
+        reviewed("3040241000:skill:1", "Remove 1 buff from a foe.", {"state": "present", "list": []})
+
+
+def test_other_skills_keep_their_conditions():
+    needs = {"state": "present", "list": []}
+    assert reviewed("3040241000:skill:2", "anything", needs) is needs
