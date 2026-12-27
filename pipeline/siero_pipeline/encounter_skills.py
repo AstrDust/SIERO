@@ -38,6 +38,11 @@ AT_LEVEL = re.compile(r"(?=(?:^|<br\s*/?>|\n)\s*'*\(?At (?:level|lvl) \d+)", re.
 LABELS = re.compile(r"\b((?:(?:Fire|Water|Earth|Wind|Light|Dark|Element) )?(?:ATK|DEF) Down|DA Down|TA Down|Debuff Res\. Down|Blind)"
                     r"(?![a-z])( \(Stackable)?")
 
+# A condition on one part of a skill that no wording above finds: kind and the page's own words,
+# each read on its page. The skill's conditions count as not structured, so the part the ranking's
+# facts read still counts and the conditional part doesn't.
+REVIEWED_CONDITIONS = {"3040241000:skill:1": ("status", "Remove 1 buff from a foe with Foxflame.")}
+
 KINDS = [("charge_bar", r"charge bar"), ("hp", r"\bhp\b"), ("resource", r"\blvl\b|consum|stock"), ("turn", r"\bturn \d|on turn"),
          ("form", r"\bform\b|\bmode\b|style"), ("position", r"sub ally|main ally"), ("chance", r"chance|random"),
          ("status", r"in effect|while .* is|status")]
@@ -242,6 +247,15 @@ def cooldown(shown: str | None, description: str) -> dict:
     return out
 
 
+def reviewed(key: str, effdesc: str, needs: dict) -> dict:
+    if key not in REVIEWED_CONDITIONS:
+        return needs
+    kind, sentence = REVIEWED_CONDITIONS[key]
+    if sentence not in " ".join(plain(effdesc).split()):
+        raise ValueError(f"{key}: the reviewed condition {sentence!r} is no longer on the page")
+    return {"state": "not_calculated", "list": [*needs["list"], {"kind": kind, "text": sentence}]}
+
+
 def page_of(texts: list[str], n: int, name: str) -> str:
     """A character with two styles has two pages under one ID. Read the one whose skill the catalog
     shows, so that what a skill gives and its cooldown are the same style's."""
@@ -279,8 +293,10 @@ def character_skills(db, wiki) -> dict[str, dict]:
             colour = (_field(text, f"a{n}_color") or "").strip().lower()
             reach = gives(effdesc, colour)
             if reach:
-                out[f"{cid}:skill:{n}"] = {"gives": reach, "cooldown": cooldown(shown[cid, n], effdesc),
-                                           "conditions": conditions(effdesc) if plain(effdesc) else {"state": "not_calculated", "list": []}}
+                needs = conditions(effdesc) if plain(effdesc) else {"state": "not_calculated", "list": []}
+                key = f"{cid}:skill:{n}"
+                out[key] = {"gives": reach, "cooldown": cooldown(shown[cid, n], effdesc),
+                            "conditions": reviewed(key, effdesc, needs)}
     return out
 
 
