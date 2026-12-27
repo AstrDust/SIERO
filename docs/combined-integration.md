@@ -97,7 +97,8 @@ The failing test, `weapon_skills_raise_the_damage_cap_by_at_most_20_percent`, is
 | --- | --- | --- | --- |
 | 95th percentile, Celeste Charge Attack included | 1,000 ms | 903 and 910 ms | **716 and 722 ms** |
 | Median | | 650 and 652 ms | 600 and 607 ms |
-| Slowest, always Celeste Charge Attack | 1,800 ms | 1,530 and 1,507 ms | 1,497 and 1,519 ms |
+| Celeste Charge Attack, median | 1,800 ms | 1,492 and 1,485 ms | 1,484 and 1,485 ms |
+| Slowest single answer, the same case | | 1,530 and 1,507 ms | 1,497 and 1,519 ms |
 
 | 95th percentile, class set | Limit | `main` | Candidate |
 | --- | --- | --- | --- |
