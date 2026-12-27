@@ -87,7 +87,26 @@ The failing test, `weapon_skills_raise_the_damage_cap_by_at_most_20_percent`, is
 
 **Reused, not repeated:** the recognition qualification, the Inventory and account upgrade checks of Stage 2, and my practical test of the explanations.
 
-**Still to do once, on the final commit:** the full interface check in a review build, `check-import.mjs` with disposable data, and the speed safeguard (95% of answers within one second, Celeste Charge Attack included).
+**In the review application, on commit `02d8ee2` with catalog `60338ac5`:** the checks of Inventory (16), weapon skills (13), account (10) and import (6) pass, and the pages of three raids show no errors. On a disposable copy of the review data, the Tiamat Aura Omega case that got worse has its earlier class and rank again.
+
+### Speed qualification
+
+**Passed on 2026-12-27, on commit `02d8ee2` with catalog `60338ac5`.** `main` with the approved catalog and the candidate ran in turn, each twice, with three minutes of rest before every run. Each run asks the 21 cases (seven raids, three strategies) three times. The computer was on mains power, with the browser, ChatGPT and SIERO closed.
+
+| Every SSR item, class and support picked | Limit | `main` | Candidate |
+| --- | --- | --- | --- |
+| 95th percentile, Celeste Charge Attack included | 1,000 ms | 903 and 910 ms | **716 and 722 ms** |
+| Median | | 650 and 652 ms | 600 and 607 ms |
+| Slowest, always Celeste Charge Attack | 1,800 ms | 1,530 and 1,507 ms | 1,497 and 1,519 ms |
+
+| 95th percentile, class set | Limit | `main` | Candidate |
+| --- | --- | --- | --- |
+| Every SSR item | 250 ms | 163 and 168 ms | 169 and 171 ms |
+| Mixed Inventory | 100 ms | 59 and 59 ms | 61 and 65 ms |
+
+- **Exception:** Celeste Charge Attack stays over one second in both programs. It's the documented exception and counts in the percentile.
+- **Conditions:** a small background service of Codex (38 MB) kept running. `main` was 4 to 9% slower than on 2026-12-26 (834 and 876 ms).
+- **Earlier runs over the limit:** on the same day `main` and the first version took 1,088 to 1,152 ms with other programs open or during a build. In quiet conditions `main` is under the limit. So the conditions are the likely cause, but I haven't identified the exact one.
 
 ## Dependencies
 
