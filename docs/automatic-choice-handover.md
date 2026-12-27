@@ -1,6 +1,6 @@
 # Automatic class choice: unfinished checkpoint
 
-**Experimental and unqualified. Not to be merged, promoted or built into an app.** I stopped the work on 2026-12-27 before it was finished. The final version of the code was never run through the test suite.
+**Later on 2026-12-27 I approved this correction for the combined candidate.** Current results are in [combined-integration.md](combined-integration.md). What follows is the record of the checkpoint, when the code was unfinished, unqualified and not yet through the test suite.
 
 | | |
 | --- | --- |
@@ -114,7 +114,7 @@ The same 21 cases with `ab.py`, one request at a time, one run each. Times in ms
 - **Luminiera Credo Omega, Normal Attack, seed 4:** Automatic picks Cavalier, although Paladin has the same rank and 13.9% more ATK. `main` also misses it. I haven't looked for the cause. The limit of 12 class searches is my guess.
 - Before any change, 5 of 42 answers with the new catalog and 7 of 42 with the approved one had up to 15.7% less ATK than another class at the same rank. So this kind of miss is common and older than the candidate.
 - The original case on the review app hasn't been repeated with this code. UI/UX can do that on a disposable copy.
-- The 34 lower answers of the 366 weren't checked class by class. Corrected immunities are the likely cause, as in the 10 that were.
+- The 34 lower answers of the 366 weren't checked at this point. They were later: without the immunities, all 34 give `main`'s teams again.
 - A required weapon with selectable skills still isn't tried with its other skills.
 - A class that finds some team keeps the first choice of weapon skills in its search and can miss a better one.
 

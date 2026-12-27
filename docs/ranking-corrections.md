@@ -56,7 +56,7 @@ Base `e92f3ae9` with the program of `main`, against the candidate `371bcd5a` wit
 | All three | 157, of these 47 in the general requests | The sum of the above |
 
 - No request changes between a team and a refusal. 48 are refused before and after.
-- With the dispels alone, no team gets a lower rank than before.
+- With the dispels alone, none of these teams gets a lower rank than before. **That isn't true in general:** in 300 other requests for Tiamat Aura Omega, 2 ranked lower, because the automatic class choice compared too few characters. The correction is in [combined-integration.md](combined-integration.md).
 - Outside Luminiera Credo Omega the dispels change 67 teams. 66 have the same front row and ranking values, and only a class skill or the reserves differ. In one, the search found a better team.
 - The ATK figure of the 157 teams is equal in 116, higher in 18 and lower in 23, from -49% to +11%. The large drops are in Luminiera Credo Omega. There, utility such as removal tools and attack support ranks before the ATK figure.
 - The 139 Proven Teams of 50 raids are unchanged.
